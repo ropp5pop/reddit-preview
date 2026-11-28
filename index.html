@@ -6,8 +6,7 @@
     <title>Reddit Markdown Comment Previewer</title>
     <link rel="preconnect" href="https://jsdelivr.net" />
     <link rel="dns-prefetch" href="https://jsdelivr.net" />
-    <!-- Add this exact missing line right here -->
-    <script src="https://cdn.jsdelivr.net/npm/marked/lib/marked.umd.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/marked@15.0.12/lib/marked.umd.js"></script>
 
     <style>
       :root {
@@ -231,27 +230,70 @@
       const editor = document.getElementById("editor");
       const preview = document.getElementById("preview");
 
-      // Custom parsing rule mimicking Reddit specific >! spoiler !< syntax
-      function parseRedditSpoilers(text) {
-        const regex = />!([\s\S]*?)!</g;
-        return text.replace(regex, function (match, p1) {
-          return `<span class="reddit-spoiler" onclick="this.classList.toggle('revealed')">${p1}</span>`;
-        });
-      }
+      // Reddit spoilers: >!hidden text!<
+      // Implemented as marked extensions so ">!" at the start of a line is
+      // not swallowed by the blockquote rule ("> !" with a space is still a quote).
+      const spoilerInline = {
+        name: "spoiler",
+        level: "inline",
+        start(src) {
+          const i = src.indexOf(">!");
+          return i < 0 ? undefined : i;
+        },
+        tokenizer(src) {
+          const m = /^>!((?:(?!!<)[\s\S])+?)!</.exec(src);
+          if (m) {
+            return {
+              type: "spoiler",
+              raw: m[0],
+              tokens: this.lexer.inlineTokens(m[1]),
+            };
+          }
+        },
+        renderer(token) {
+          return `<span class="reddit-spoiler">${this.parser.parseInline(token.tokens)}</span>`;
+        },
+      };
+
+      // A paragraph that begins with ">!" (runs until a blank line).
+      const spoilerParagraph = {
+        name: "spoilerParagraph",
+        level: "block",
+        start(src) {
+          // Only a real line start counts (marked may pass a mid-line slice)
+          const m = /\n {0,3}>!/.exec(src);
+          return m ? m.index + 1 : undefined;
+        },
+        tokenizer(src) {
+          const m = /^ {0,3}>![^\n]*(?:\n(?![ \t]*\n)[^\n]*)*(?:\n|$)/.exec(src);
+          if (m) {
+            const text = m[0].replace(/\n$/, "").replace(/^ {0,3}/, "");
+            return {
+              type: "spoilerParagraph",
+              raw: m[0],
+              tokens: this.lexer.inlineTokens(text),
+            };
+          }
+        },
+        renderer(token) {
+          return `<p>${this.parser.parseInline(token.tokens)}</p>\n`;
+        },
+      };
+
+      marked.use({
+        breaks: false, // Reddit requires 2 spaces at line end for a strict <br>
+        gfm: true,
+        extensions: [spoilerParagraph, spoilerInline],
+      });
+
+      // Click to reveal / hide
+      preview.addEventListener("click", (e) => {
+        const el = e.target.closest(".reddit-spoiler");
+        if (el) el.classList.toggle("revealed");
+      });
 
       function updatePreview() {
-        const rawMarkdown = editor.value;
-
-        // Use the modern marked.parse parsing syntax with inline options
-        let htmlOutput = marked.parse(rawMarkdown, {
-          breaks: false, // Reddit requires 2 spaces at line end for a strict <br>
-          gfm: true,
-        });
-
-        // Inject native client-side interactive spoilers into the output string
-        htmlOutput = parseRedditSpoilers(htmlOutput);
-
-        preview.innerHTML = htmlOutput;
+        preview.innerHTML = marked.parse(editor.value);
       }
 
       function insertText(before, after) {
